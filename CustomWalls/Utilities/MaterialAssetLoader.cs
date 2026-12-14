@@ -9,7 +9,7 @@ using SiraUtil.Zenject;
 
 namespace CustomWalls.Utilities;
 
-internal class MaterialAssetLoader : IAsyncInitializable
+internal class MaterialAssetLoader : IAsyncInitializable, IDisposable
 {
     private readonly PluginConfig config;
 
@@ -28,6 +28,15 @@ internal class MaterialAssetLoader : IAsyncInitializable
     public async Task InitializeAsync(CancellationToken token)
     {
         await LoadAllCustomMaterials();
+    }
+
+    /// <summary>
+    /// The app context is rebuilt when the game soft restarts; unload the bundles so the new loader can load them again
+    /// (Unity refuses to load a bundle that is already loaded).
+    /// </summary>
+    public void Dispose()
+    {
+        Clear();
     }
     
     private async Task LoadAllCustomMaterials()
@@ -75,7 +84,7 @@ internal class MaterialAssetLoader : IAsyncInitializable
     /// </summary>
     public void Clear()
     {
-        int numberOfObjects = CustomMaterialObjects.Count;
+        int numberOfObjects = CustomMaterialObjects?.Count ?? 0;
         for (int i = 0; i < numberOfObjects; i++)
         {
             CustomMaterialObjects[i].Destroy();

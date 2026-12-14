@@ -143,7 +143,7 @@ public class CustomMaterial
         {
             AssetBundle.Unload(true);
         }
-        else
+        else if (Descriptor)
         {
             UnityEngine.Object.Destroy(Descriptor);
         }
