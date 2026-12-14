@@ -144,11 +144,23 @@ internal class MaterialListViewController : BSMLResourceViewController
             }
         }
 
-        materialObject.transform.localScale = new Vector3(15f, 50.0f, 100f);
         if (customMaterial.Descriptor.ReplaceMesh)
         {
             // Account for custom mesh scale being weird in previews
-            materialObject.transform.localScale *= 0.025f;
+            materialObject.transform.localScale = new Vector3(0.375f, 1.25f, 2.5f);
+        }
+        else
+        {
+            var meshFilter = materialObject.GetComponentInChildren<MeshFilter>();
+            if (meshFilter)
+            {
+                meshFilter.sharedMesh = Resources.GetBuiltinResource<Mesh>("Cube.fbx");
+                materialObject.transform.localScale = new Vector3(0.3f, 1f, 2f);
+            }
+            else
+            {
+                materialObject.transform.localScale = new Vector3(15f, 50.0f, 100f);
+            }
         }
 
         Renderer renderer = materialObject.gameObject?.GetComponentInChildren<Renderer>();
