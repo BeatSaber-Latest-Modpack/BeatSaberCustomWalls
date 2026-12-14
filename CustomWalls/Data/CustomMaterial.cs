@@ -11,6 +11,8 @@ namespace CustomWalls.Data;
 
 public class CustomMaterial
 {
+    internal const string PrefabPath = "Assets/_CustomMaterial.prefab";
+
     public string FileName { get; }
     public AssetBundle AssetBundle { get; }
     public MaterialDescriptor Descriptor { get; }
@@ -52,88 +54,76 @@ public class CustomMaterial
 
         try
         {
-            AssetBundle assetBundle = await AssetBundleExtensions.LoadFromFileAsync(Path.Combine(Plugin.AssetPath, fileName));
-            GameObject gameObject = await AssetBundleExtensions.LoadAssetAsync<GameObject>(assetBundle, "Assets/_CustomMaterial.prefab");
-            gameObject.hideFlags |= HideFlags.DontUnloadUnusedAsset;
-            ShaderReplacementInfo shaderInfo = await RepairShadersAsync(gameObject, fileName);
-
-            MaterialDescriptor descriptor = gameObject.GetComponent<MaterialDescriptor>();
-            Renderer materialRenderer = MaterialUtils.GetGameObjectRenderer(gameObject, "pixie");
-            MeshFilter materialMeshFilter = MeshUtils.GetMeshFilterByName(gameObject, "pixie");
-            return new CustomMaterial(fileName, assetBundle, descriptor, gameObject, materialRenderer, materialMeshFilter, null)
-            {
-                NeedsOpaqueTexture = shaderInfo.NeedsOpaqueTexture
-            };
+            return await CreateFromBundleAsync(await AssetBundleExtensions.LoadFromFileAsync(Path.Combine(Plugin.AssetPath, fileName)), fileName);
         }
         catch (Exception ex)
         {
-            Plugin.Log.Warn($"Something went wrong getting the AssetBundle for '{fileName}'!");
-            Plugin.Log.Warn(ex);
-
-            MaterialDescriptor descriptor = new MaterialDescriptor()
-            {
-                MaterialName = "Invalid Wall (Delete it!)",
-                AuthorName = fileName,
-                Icon = Utils.GetErrorIcon()
-            };
-
-            string errorMessage = $"File: '{fileName}'" +
-                                  "\n\nThis file failed to load." +
-                                  "\n\nThis may have been caused by having duplicated files," +
-                                  " another wall with the same name already exists or that the custom wall is simply just broken." +
-                                  "\n\nThe best thing is probably just to delete it!";
-
-            fileName = "DefaultMaterials";
-
-            return new CustomMaterial(fileName, null, descriptor, null, null, null, errorMessage);
+            return CreateError(fileName, ex);
         }
     }
 
-    public static async Task<CustomMaterial> CreateFromDataAsync(byte[] materialObject, string name)
+    /// <param name="materialObject">The asset bundle</param>
+    /// <param name="fileName">What to use as the file name of the wall</param>
+    public static async Task<CustomMaterial> CreateFromDataAsync(byte[] materialObject, string fileName)
     {
         if (materialObject == null)
         {
-            throw new ArgumentNullException("materialObject cannot be null for the constructor!");
+            throw new ArgumentNullException(nameof(materialObject));
         }
 
         try
         {
-            AssetBundle assetBundle = await AssetBundleExtensions.LoadFromMemoryAsync(materialObject);
-            GameObject gameObject = await AssetBundleExtensions.LoadAssetAsync<GameObject>(assetBundle, "Assets/_CustomMaterial.prefab");
-            gameObject.hideFlags |= HideFlags.DontUnloadUnusedAsset;
-            ShaderReplacementInfo shaderInfo = await RepairShadersAsync(gameObject, name);
+            return await CreateFromBundleAsync(await AssetBundleExtensions.LoadFromMemoryAsync(materialObject), fileName);
+        }
+        catch (Exception ex)
+        {
+            return CreateError(fileName, ex);
+        }
+    }
 
-            string fileName = $@"internalResource\{name}";
+    internal static CustomMaterial CreateError(string fileName, Exception ex)
+    {
+        Plugin.Log.Warn($"Something went wrong getting the AssetBundle for '{fileName}'!");
+        Plugin.Log.Warn(ex);
+
+        MaterialDescriptor descriptor = new MaterialDescriptor
+        {
+            MaterialName = "Invalid Wall (Delete it!)",
+            AuthorName = fileName,
+            Icon = Utils.GetErrorIcon()
+        };
+
+        string errorMessage = $"File: '{fileName}'" +
+                              "\n\nThis file failed to load." +
+                              "\n\nThis may have been caused by having duplicated files," +
+                              " another wall with the same name already exists or that the custom wall is simply just broken." +
+                              "\n\nThe best thing is probably just to delete it!";
+
+        return new CustomMaterial("DefaultMaterials", null, descriptor, null, null, null, errorMessage);
+    }
+
+    private static async Task<CustomMaterial> CreateFromBundleAsync(AssetBundle assetBundle, string fileName)
+    {
+        if (!assetBundle) throw new InvalidOperationException("The asset bundle could not be loaded");
+
+        try
+        {
+            GameObject gameObject = await AssetBundleExtensions.LoadAssetAsync<GameObject>(assetBundle, PrefabPath);
+            gameObject.hideFlags |= HideFlags.DontUnloadUnusedAsset;
+            ShaderReplacementInfo shaderInfo = await RepairShadersAsync(gameObject, Path.GetFileName(fileName));
+
             MaterialDescriptor descriptor = gameObject.GetComponent<MaterialDescriptor>();
             Renderer materialRenderer = MaterialUtils.GetGameObjectRenderer(gameObject, "pixie");
             MeshFilter materialMeshFilter = MeshUtils.GetMeshFilterByName(gameObject, "pixie");
-
             return new CustomMaterial(fileName, assetBundle, descriptor, gameObject, materialRenderer, materialMeshFilter, null)
             {
                 NeedsOpaqueTexture = shaderInfo.NeedsOpaqueTexture
             };
         }
-        catch (Exception ex)
+        catch
         {
-            Plugin.Log.Warn($"Something went wrong getting the AssetBundle from resource!");
-            Plugin.Log.Warn(ex);
-
-            MaterialDescriptor descriptor = new MaterialDescriptor
-            {
-                MaterialName = "Internal Error (Report it!)",
-                AuthorName = $@"internalResource\{name}",
-                Icon = Utils.GetErrorIcon()
-            };
-
-            string errorMessage = $@"File: 'internalResource\\{name}'" +
-                                  "\n\nAn internal asset has failed to load." +
-                                  "\n\nThis shouldn't have happened and should be reported!" +
-                                  " Remember to include the log related to this incident." +
-                                  "\n\nDiscord: qqrz";
-
-            string fileName = "DefaultMaterials";
-
-            return new CustomMaterial(fileName, null, descriptor, null, null, null, errorMessage);
+            assetBundle.Unload(true);
+            throw;
         }
     }
 

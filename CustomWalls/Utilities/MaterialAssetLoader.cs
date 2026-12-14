@@ -1,161 +1,233 @@
-﻿using CustomWalls.Data;
+﻿using AssetBundleLoadingTools.Utilities;
+using CustomWalls.Data;
+using CustomWalls.Data.CustomMaterialExtensions;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using SiraUtil.Zenject;
+using UnityEngine;
 
 namespace CustomWalls.Utilities;
 
+/// <summary>
+/// Keeps a list of every wall, and only loads the selected one
+/// </summary>
 internal class MaterialAssetLoader : IAsyncInitializable, IDisposable
 {
-    private readonly PluginConfig config;
+    private const string InternalPrefix = @"internalResource\";
 
-    public MaterialAssetLoader(PluginConfig config)
+    private static readonly string[] InternalFiles =
+    [
+        "MysticalSnowWalls.pixie",
+        "PixelWalls.pixie",
+        "PlainWalls.pixie",
+        "TransparentWalls.pixie"
+    ];
+
+    private readonly PluginConfig config;
+    private readonly WallCache cache;
+    private readonly SemaphoreSlim loading = new(1, 1);
+    private readonly CustomMaterial defaultMaterial = CustomMaterial.DefaultMaterial;
+    private readonly WallInfo defaultWall;
+
+    private WallInfo loadedWall;
+    private CustomMaterial loadedMaterial;
+    private bool isDisposed;
+
+    public MaterialAssetLoader(PluginConfig config, WallCache cache)
     {
         this.config = config;
+        this.cache = cache;
+        defaultWall = new(defaultMaterial.FileName, defaultMaterial.Descriptor.MaterialName, defaultMaterial.Descriptor.AuthorName, defaultMaterial.Descriptor.Icon);
+        Walls = [defaultWall];
     }
-    
-    public int SelectedMaterialIdx { get; internal set; } = 0;
-    public IList<CustomMaterial> CustomMaterialObjects { get; private set; }
-    public CustomMaterial GetSelectedMaterial() => CustomMaterialObjects[SelectedMaterialIdx];
-    
-    private bool isLoaded;
-    private IEnumerable<string> customMaterialFiles = [];
+
+    public int SelectedMaterialIdx { get; private set; }
+    public IReadOnlyList<WallInfo> Walls { get; private set; }
+
+    /// <summary>
+    /// False until the installed walls were found, which can take until after the menu is shown
+    /// </summary>
+    public bool IsLoaded { get; private set; }
+
+    public event Action WallsLoaded;
+
+    /// <summary>
+    /// The selected wall, or the default one while it's still loading
+    /// </summary>
+    public CustomMaterial GetSelectedMaterial() => loadedMaterial != null && loadedWall == Walls[SelectedMaterialIdx] ? loadedMaterial : defaultMaterial;
 
     public async Task InitializeAsync(CancellationToken token)
     {
-        await LoadAllCustomMaterials();
+        await LoadWalls();
     }
 
     /// <summary>
-    /// The app context is rebuilt when the game soft restarts; unload the bundles so the new loader can load them again
+    /// The app context is rebuilt when the game soft restarts; unload the bundle so the new loader can load it again
     /// (Unity refuses to load a bundle that is already loaded).
     /// </summary>
     public void Dispose()
     {
-        Clear();
-    }
-    
-    private async Task LoadAllCustomMaterials()
-    {
-        if (!isLoaded)
-        {
-            Directory.CreateDirectory(Plugin.AssetPath);
-
-            IEnumerable<string> materialFilter = new List<string> { "*.pixie", "*.wall", };
-            customMaterialFiles = Utils.GetFileNames(Plugin.AssetPath, materialFilter, SearchOption.AllDirectories, true);
-            Plugin.Log.Debug($"{customMaterialFiles.Count()} external wall(s) found.");
-
-            CustomMaterialObjects = await LoadCustomMaterials(customMaterialFiles);
-            Plugin.Log.Debug($"{CustomMaterialObjects.Count} total wall(s) loaded.");
-
-            if (config.SelectedWallMaterial != null)
-            {
-                int numberOfMaterials = CustomMaterialObjects.Count;
-                for (int i = 0; i < numberOfMaterials; i++)
-                {
-                    if (CustomMaterialObjects[i].FileName == config.SelectedWallMaterial)
-                    {
-                        SelectedMaterialIdx = i;
-                        break;
-                    }
-                }
-            }
-
-            isLoaded = true;
-        }
+        isDisposed = true;
+        Unload();
     }
 
     /// <summary>
-    /// Reload all CustomMaterials
+    /// Finds the walls again and loads the selected one
     /// </summary>
     public async Task Reload()
     {
         Plugin.Log.Debug("Reloading the MaterialAssetLoader");
-        Clear();
-        await LoadAllCustomMaterials();
+        await LoadWalls();
     }
 
     /// <summary>
-    /// Clear all loaded CustomMaterials
+    /// Selects a wall, and loads it in place of the previous one
     /// </summary>
-    public void Clear()
+    public async Task<CustomMaterial> Select(int index)
     {
-        int numberOfObjects = CustomMaterialObjects?.Count ?? 0;
-        for (int i = 0; i < numberOfObjects; i++)
+        SelectedMaterialIdx = index;
+        config.SelectedWallMaterial = Walls[index].FileName;
+
+        await loading.WaitAsync();
+        try
         {
-            CustomMaterialObjects[i].Destroy();
-            CustomMaterialObjects[i] = null;
+            await LoadSelected();
+        }
+        finally
+        {
+            loading.Release();
         }
 
-        isLoaded = false;
-        SelectedMaterialIdx = 0;
-        CustomMaterialObjects = new List<CustomMaterial>();
-        customMaterialFiles = [];
+        return GetSelectedMaterial();
     }
 
-    private static async Task<IList<CustomMaterial>> LoadCustomMaterials(IEnumerable<string> customMaterialFiles)
+    private async Task LoadWalls()
     {
-        IList<CustomMaterial> customMaterials = new List<CustomMaterial>
+        await loading.WaitAsync();
+        try
         {
-            CustomMaterial.DefaultMaterial
-        };
+            Unload();
 
-        IEnumerable<string> embeddedFiles = new List<string>
-        {
-            "MysticalSnowWalls.pixie",
-            "PixelWalls.pixie",
-            "PlainWalls.pixie",
-            "TransparentWalls.pixie"
-        };
+            var stopwatch = Stopwatch.StartNew();
+            Directory.CreateDirectory(Plugin.AssetPath);
+            cache.Load();
 
-        foreach (string embeddedFile in embeddedFiles)
-        {
-            CustomMaterial customMaterial = await LoadEmbeddedMaterial(embeddedFile);
-            if (customMaterial != null)
+            List<WallInfo> walls = [defaultWall];
+
+            foreach (string name in InternalFiles)
             {
-                customMaterials.Add(customMaterial);
+                walls.Add(await GetInfo(InternalPrefix + name, Utils.GetResourceLength(GetResourcePath(name)), 0));
             }
+
+            foreach (string fileName in Utils.GetFileNames(Plugin.AssetPath, ["*.pixie", "*.wall"], SearchOption.AllDirectories, true))
+            {
+                var file = new FileInfo(Path.Combine(Plugin.AssetPath, fileName));
+                walls.Add(await GetInfo(fileName, file.Length, file.LastWriteTimeUtc.Ticks));
+            }
+
+            cache.Save();
+            Walls = walls;
+            SelectedMaterialIdx = Math.Max(0, walls.FindIndex(wall => wall.FileName == config.SelectedWallMaterial));
+            Plugin.Log.Debug($"Found {walls.Count - 1} walls in {stopwatch.ElapsedMilliseconds}ms");
+
+            await LoadSelected();
+        }
+        finally
+        {
+            loading.Release();
         }
 
-        foreach (string customMaterialFile in customMaterialFiles)
-        {
-            try
-            {
-                CustomMaterial newMaterial = await CustomMaterial.CreateAsync(customMaterialFile);
-                if (newMaterial != null)
-                {
-                    customMaterials.Add(newMaterial);
-                }
-            }
-            catch (Exception ex)
-            {
-                Plugin.Log.Warn($"Failed to load Custom Wall with name '{customMaterialFile}'.");
-                Plugin.Log.Warn(ex);
-            }
-        }
-
-        return customMaterials;
+        IsLoaded = true;
+        WallsLoaded?.Invoke();
     }
 
-    private static async Task<CustomMaterial> LoadEmbeddedMaterial(string fileName)
+    private async Task<WallInfo> GetInfo(string fileName, long length, long lastWriteTicks)
     {
-        CustomMaterial customMaterial = null;
+        if (cache.TryGet(fileName, length, lastWriteTicks, out var info)) return info;
 
         try
         {
-            byte[] resource = Utils.LoadFromResource($"CustomWalls.Resources.Materials.{fileName}");
-            customMaterial = await CustomMaterial.CreateFromDataAsync(resource, fileName);
+            info = await LoadInfo(fileName);
+            cache.Add(info, length, lastWriteTicks);
+            return info;
         }
         catch (Exception ex)
         {
-            Plugin.Log.Warn($"Failed to load an internal file: '{fileName}'");
-            Plugin.Log.Warn(ex);
+            var failed = CustomMaterial.CreateError(fileName, ex);
+            return new(fileName, failed.Descriptor.MaterialName, failed.Descriptor.AuthorName, failed.Descriptor.Icon);
+        }
+    }
+
+    /// <summary>
+    /// Reads what the list shows of a wall, without converting its shaders
+    /// </summary>
+    private static async Task<WallInfo> LoadInfo(string fileName)
+    {
+        var request = IsInternal(fileName, out string resource)
+            ? AssetBundle.LoadFromMemoryAsync(Utils.LoadFromResource(resource))
+            : AssetBundle.LoadFromFileAsync(Path.Combine(Plugin.AssetPath, fileName));
+        var completion = new TaskCompletionSource<AssetBundle>();
+        request.completed += _ => completion.SetResult(request.assetBundle);
+
+        var assetBundle = await completion.Task;
+        if (!assetBundle) throw new InvalidOperationException("The asset bundle could not be loaded");
+
+        try
+        {
+            var gameObject = await AssetBundleExtensions.LoadAssetAsync<GameObject>(assetBundle, CustomMaterial.PrefabPath);
+            var descriptor = gameObject ? gameObject.GetComponent<MaterialDescriptor>() : null;
+            if (!descriptor) throw new InvalidOperationException("The asset bundle has no wall");
+
+            return new(fileName, descriptor.MaterialName, descriptor.AuthorName, descriptor.Icon ? Utils.CreateIcon(descriptor.Icon) : null);
+        }
+        finally
+        {
+            assetBundle.Unload(true);
+        }
+    }
+
+    private async Task LoadSelected()
+    {
+        var wall = Walls[SelectedMaterialIdx];
+        if (wall == loadedWall || isDisposed) return;
+
+        Unload();
+        if (wall == defaultWall) return;
+
+        var stopwatch = Stopwatch.StartNew();
+        var material = IsInternal(wall.FileName, out string resource)
+            ? await CustomMaterial.CreateFromDataAsync(Utils.LoadFromResource(resource), wall.FileName)
+            : await CustomMaterial.CreateAsync(wall.FileName);
+
+        if (isDisposed)
+        {
+            material.Destroy();
+            return;
         }
 
-        return customMaterial;
+        loadedWall = wall;
+        loadedMaterial = material;
+        Plugin.Log.Debug($"Loaded '{wall.FileName}' in {stopwatch.ElapsedMilliseconds}ms");
     }
+
+    private void Unload()
+    {
+        loadedMaterial?.Destroy();
+        loadedMaterial = null;
+        loadedWall = null;
+    }
+
+    private static bool IsInternal(string fileName, out string resource)
+    {
+        bool isInternal = fileName.StartsWith(InternalPrefix, StringComparison.Ordinal);
+        resource = isInternal ? GetResourcePath(fileName.Substring(InternalPrefix.Length)) : null;
+        return isInternal;
+    }
+
+    private static string GetResourcePath(string name) => $"CustomWalls.Resources.Materials.{name}";
 }

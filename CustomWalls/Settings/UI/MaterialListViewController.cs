@@ -14,12 +14,11 @@ namespace CustomWalls.Settings.UI;
 
 internal class MaterialListViewController : BSMLResourceViewController
 {
-    [Inject] private readonly PluginConfig config = null!;
     [Inject] private readonly MaterialAssetLoader materialAssetLoader = null!;
     
     public override string ResourceName => "CustomWalls.Settings.UI.Views.materialList.bsml";
 
-    private bool isGeneratingPreview = false;
+    private bool isReloading = false;
     private GameObject preview;
     private ColorSchemesSettings currentColorScheme = null;
 
@@ -33,33 +32,56 @@ internal class MaterialListViewController : BSMLResourceViewController
 
 
     [UIAction("materialSelect")]
-    public void Select(TableView _, int row)
+    public async void Select(TableView _, int row)
     {
-        materialAssetLoader.SelectedMaterialIdx = row;
-        config.SelectedWallMaterial = materialAssetLoader.GetSelectedMaterial().FileName;
+        try
+        {
+            ClearObjects();
 
-        GenerateMaterialPreview(row);
+            var material = await materialAssetLoader.Select(row);
+
+            if (row == materialAssetLoader.SelectedMaterialIdx && preview)
+            {
+                GenerateMaterialPreview(material);
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Error(ex);
+        }
     }
 
     [UIAction("reloadMaterials")]
     public async void ReloadMaterials()
     {
-        await materialAssetLoader.Reload();
-        SetupList();
-        Select(customListTableData.TableView, materialAssetLoader.SelectedMaterialIdx);
+        if (isReloading) return;
+
+        try
+        {
+            isReloading = true;
+            ClearObjects();
+            await materialAssetLoader.Reload();
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Error(ex);
+        }
+        finally
+        {
+            isReloading = false;
+        }
     }
 
     [UIAction("#post-parse")]
     public void SetupList()
     {
         customListTableData.Data.Clear();
-        foreach (CustomMaterial material in materialAssetLoader.CustomMaterialObjects)
+        foreach (WallInfo wall in materialAssetLoader.Walls)
         {
-            Sprite sprite = material?.Descriptor?.Icon
-                ? Sprite.Create(material.Descriptor.Icon, new Rect(Vector2.zero, new Vector2(material.Descriptor.Icon.width, material.Descriptor.Icon.height)), new Vector2(0.5f, 0.5f))
+            Sprite sprite = wall.Icon
+                ? Sprite.Create(wall.Icon, new Rect(0, 0, wall.Icon.width, wall.Icon.height), new Vector2(0.5f, 0.5f))
                 : null;
-            CustomListTableData.CustomCellInfo customCellInfo = new CustomListTableData.CustomCellInfo(material.Descriptor.MaterialName, material.Descriptor.AuthorName, sprite);
-            customListTableData.Data.Add(customCellInfo);
+            customListTableData.Data.Add(new CustomListTableData.CustomCellInfo(wall.Name, wall.Author, sprite));
         }
 
         customListTableData.TableView.ReloadData();
@@ -80,45 +102,35 @@ internal class MaterialListViewController : BSMLResourceViewController
             preview.transform.Rotate(0.0f, -22.5f, 0.0f);
         }
 
+        materialAssetLoader.WallsLoaded += WallsLoaded;
+
+        if (materialAssetLoader.IsLoaded) WallsLoaded();
+    }
+
+    private void WallsLoaded()
+    {
+        SetupList();
         Select(customListTableData.TableView, materialAssetLoader.SelectedMaterialIdx);
     }
 
     protected override void DidDeactivate(bool removedFromHierarchy, bool screenSystemDisabling)
     {
         base.DidDeactivate(removedFromHierarchy, screenSystemDisabling);
+        materialAssetLoader.WallsLoaded -= WallsLoaded;
         ClearPreview();
     }
 
-    private void GenerateMaterialPreview(int selectedMaterial)
+    private void GenerateMaterialPreview(CustomMaterial material)
     {
-        if (!isGeneratingPreview)
+        ClearObjects();
+
+        if (material.NeedsOpaqueTexture)
         {
-            try
-            {
-                isGeneratingPreview = true;
-                ClearObjects();
-
-                var currentMaterial = materialAssetLoader.CustomMaterialObjects[selectedMaterial];
-                if (currentMaterial != null)
-                {
-                    if (currentMaterial.NeedsOpaqueTexture)
-                    {
-                        ShaderRepair.EnsureOpaqueTexture();
-                    }
-
-                    customMaterialChanged?.Invoke(currentMaterial);
-                    InitializePreviewObjects(currentMaterial, preview.transform);
-                }
-            }
-            catch (Exception ex)
-            {
-                Plugin.Log.Error(ex);
-            }
-            finally
-            {
-                isGeneratingPreview = false;
-            }
+            ShaderRepair.EnsureOpaqueTexture();
         }
+
+        customMaterialChanged?.Invoke(material);
+        InitializePreviewObjects(material, preview.transform);
     }
 
     private void InitializePreviewObjects(CustomMaterial customMaterial, Transform transform)
