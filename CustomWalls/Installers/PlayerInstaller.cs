@@ -1,4 +1,5 @@
 ﻿using System;
+using AssetBundleLoadingTools.Utilities;
 using CustomWalls.Data;
 using CustomWalls.Utilities;
 using SiraUtil.Extras;
@@ -24,7 +25,12 @@ internal class PlayerInstaller : Installer
     public override void InstallBindings()
     {
         Container.BindInterfacesTo<SubmissionsManager>().AsSingle();
-        Container.BindInstance(materialAssetLoader.GetSelectedMaterial()).AsSingle();
+        var selectedMaterial = materialAssetLoader.GetSelectedMaterial();
+        Container.BindInstance(selectedMaterial).AsSingle();
+        if (selectedMaterial.NeedsOpaqueTexture)
+        {
+            ShaderRepair.EnsureOpaqueTexture();
+        }
         
         var redecorator = new ObstacleRegistration(RedecorateObstacleController, 50);
         Container.RegisterRedecorator(redecorator);

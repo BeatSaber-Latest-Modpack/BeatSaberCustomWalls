@@ -1,5 +1,5 @@
-﻿using AssetBundleLoadingTools.Utilities;
-using AssetBundleLoadingTools.Models.Shaders;
+﻿using AssetBundleLoadingTools.Models.Shaders;
+using AssetBundleLoadingTools.Utilities;
 using CustomWalls.Data.CustomMaterialExtensions;
 using CustomWalls.Utilities;
 using System;
@@ -18,6 +18,7 @@ public class CustomMaterial
     public Renderer MaterialRenderer { get; }
     public MeshFilter MaterialMeshFilter { get; }
     public string ErrorMessage { get; }
+    public bool NeedsOpaqueTexture { get; private set; }
 
     private CustomMaterial(string fileName, AssetBundle assetBundle, MaterialDescriptor descriptor, GameObject gameObject, Renderer materialRenderer, MeshFilter materialMeshFilter, string errorMessage)
     {
@@ -39,6 +40,9 @@ public class CustomMaterial
             Icon = Utils.GetDefaultIcon()
         }, null, null, null, null);
 
+    private static Task<ShaderReplacementInfo> RepairShadersAsync(GameObject gameObject, string name) =>
+        ShaderRepair.FixShadersOnGameObjectAsync(gameObject, new ShaderRepairOptions { Target = ShaderRepairTarget.Wall, Name = name, EnableOpaqueTexture = false, GammaLighting = true });
+
     public static async Task<CustomMaterial> CreateAsync(string fileName)
     {
         if (fileName == "DefaultMaterials")
@@ -51,12 +55,15 @@ public class CustomMaterial
             AssetBundle assetBundle = await AssetBundleExtensions.LoadFromFileAsync(Path.Combine(Plugin.AssetPath, fileName));
             GameObject gameObject = await AssetBundleExtensions.LoadAssetAsync<GameObject>(assetBundle, "Assets/_CustomMaterial.prefab");
             gameObject.hideFlags |= HideFlags.DontUnloadUnusedAsset;
-            await RepairObjectShaders(gameObject);
+            ShaderReplacementInfo shaderInfo = await RepairShadersAsync(gameObject, fileName);
 
             MaterialDescriptor descriptor = gameObject.GetComponent<MaterialDescriptor>();
             Renderer materialRenderer = MaterialUtils.GetGameObjectRenderer(gameObject, "pixie");
             MeshFilter materialMeshFilter = MeshUtils.GetMeshFilterByName(gameObject, "pixie");
-            return new CustomMaterial(fileName, assetBundle, descriptor, gameObject, materialRenderer, materialMeshFilter, null);
+            return new CustomMaterial(fileName, assetBundle, descriptor, gameObject, materialRenderer, materialMeshFilter, null)
+            {
+                NeedsOpaqueTexture = shaderInfo.NeedsOpaqueTexture
+            };
         }
         catch (Exception ex)
         {
@@ -94,14 +101,17 @@ public class CustomMaterial
             AssetBundle assetBundle = await AssetBundleExtensions.LoadFromMemoryAsync(materialObject);
             GameObject gameObject = await AssetBundleExtensions.LoadAssetAsync<GameObject>(assetBundle, "Assets/_CustomMaterial.prefab");
             gameObject.hideFlags |= HideFlags.DontUnloadUnusedAsset;
-            await RepairObjectShaders(gameObject);
+            ShaderReplacementInfo shaderInfo = await RepairShadersAsync(gameObject, name);
 
             string fileName = $@"internalResource\{name}";
             MaterialDescriptor descriptor = gameObject.GetComponent<MaterialDescriptor>();
             Renderer materialRenderer = MaterialUtils.GetGameObjectRenderer(gameObject, "pixie");
             MeshFilter materialMeshFilter = MeshUtils.GetMeshFilterByName(gameObject, "pixie");
 
-            return new CustomMaterial(fileName, assetBundle, descriptor, gameObject, materialRenderer, materialMeshFilter, null);
+            return new CustomMaterial(fileName, assetBundle, descriptor, gameObject, materialRenderer, materialMeshFilter, null)
+            {
+                NeedsOpaqueTexture = shaderInfo.NeedsOpaqueTexture
+            };
         }
         catch (Exception ex)
         {
@@ -124,18 +134,6 @@ public class CustomMaterial
             string fileName = "DefaultMaterials";
 
             return new CustomMaterial(fileName, null, descriptor, null, null, null, errorMessage);
-        }
-    }
-
-    private static async Task RepairObjectShaders(GameObject gameObject)
-    {
-        ShaderReplacementInfo shaderReplacementInfo = await ShaderRepair.FixShadersOnGameObjectAsync(gameObject);
-        if (!shaderReplacementInfo.AllShadersReplaced)
-        {
-            foreach (string shaderName in shaderReplacementInfo.MissingShaderNames)
-            {
-                Plugin.Log.Debug($"Failed to replace shader '{shaderName}' on {gameObject.name}");
-            }
         }
     }
 

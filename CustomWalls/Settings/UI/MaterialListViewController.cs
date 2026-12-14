@@ -1,4 +1,5 @@
-﻿using BeatSaberMarkupLanguage.Attributes;
+﻿using AssetBundleLoadingTools.Utilities;
+using BeatSaberMarkupLanguage.Attributes;
 using BeatSaberMarkupLanguage.Components;
 using BeatSaberMarkupLanguage.ViewControllers;
 using CustomWalls.Data;
@@ -100,6 +101,11 @@ internal class MaterialListViewController : BSMLResourceViewController
                 var currentMaterial = materialAssetLoader.CustomMaterialObjects[selectedMaterial];
                 if (currentMaterial != null)
                 {
+                    if (currentMaterial.NeedsOpaqueTexture)
+                    {
+                        ShaderRepair.EnsureOpaqueTexture();
+                    }
+
                     customMaterialChanged?.Invoke(currentMaterial);
                     InitializePreviewObjects(currentMaterial, preview.transform);
                 }
