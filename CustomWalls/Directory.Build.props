@@ -7,8 +7,8 @@
     <PluginId>CustomWalls</PluginId>
     <PluginName>CustomWalls</PluginName>
     <Authors>Pespiri</Authors>
-    <Version>1.6.4</Version>
-    <GameVersion>1.37.5</GameVersion>
+    <Version>1.6.4+modpack.1</Version>
+    <GameVersion>1.46.0</GameVersion>
     <Description>Change all the walls!</Description>
     <!--<PluginIcon></PluginIcon>-->
     <ProjectSource>https://github.com/qqrz997/BeatSaberCustomWalls</ProjectSource>
